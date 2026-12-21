@@ -2,6 +2,7 @@ package io.kestra.plugin.dspy;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.charset.CharacterCodingException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.DigestInputStream;
@@ -54,6 +55,8 @@ record DspyDataset(Set<String> ids, Set<Set<String>> referenceFields, String sha
                 referenceFields.add(validatedReferenceFields(row, location, supervised));
                 validateNumbers(row, location);
             }
+        } catch (CharacterCodingException _) {
+            throw new IllegalArgumentException(name + " must be valid UTF-8");
         }
         if (ids.isEmpty()) {
             throw new IllegalArgumentException(name + " must not be empty");

@@ -164,7 +164,7 @@ public abstract class AbstractDspy extends AbstractExecScript {
         return files;
     }
 
-    protected Map<String, String> getfilePaths(RunContext context, Map<String, String> defaults) throws IllegalVariableEvaluationException {
+    protected Map<String, String> resolveFilePaths(RunContext context, Map<String, String> defaults) throws IllegalVariableEvaluationException {
         Map<String, String> paths = new LinkedHashMap<>(defaults);
         Map<String, String> overrides = context.render(filePaths).asMap(String.class, String.class);
         for (var entry : overrides.entrySet()) {

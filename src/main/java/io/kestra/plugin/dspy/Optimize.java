@@ -131,7 +131,7 @@ public class Optimize extends AbstractDspy implements RunnableTask<Optimize.Outp
             throw new IllegalArgumentException("metricThreshold must be in (0, 1]");
         }
         config.put("metricThreshold", threshold);
-        Map<String, String> paths = getfilePaths(runContext, Map.of(
+        Map<String, String> paths = resolveFilePaths(runContext, Map.of(
             PROGRAM, "user_program.py", "train", "train.jsonl", "validation", "validation.jsonl",
             CANDIDATE, "candidate.json", RESULT, "optimization-result.json"
         ));
