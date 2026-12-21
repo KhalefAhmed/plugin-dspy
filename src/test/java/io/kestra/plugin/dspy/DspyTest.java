@@ -2,7 +2,9 @@ package io.kestra.plugin.dspy;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
@@ -255,6 +257,142 @@ class DspyTest {
         var context = TestsUtils.mockRunContext(runContextFactory, task, Map.of("dataset", uri));
         var error = assertThrows(IllegalArgumentException.class, () -> task.run(context));
         assertTrue(error.getMessage().contains("reference"));
+    }
+
+    @Test
+    void rejectsInvalidPredictConfigurationsBeforeTheRunner() {
+        Predict.PredictBuilder<?, ?> base = Predict.builder().id("predict").type(Predict.class.getName())
+            .datasetUri(Property.ofValue("kestra:///dataset.jsonl"));
+        Map<String, Predict> invalid = new LinkedHashMap<>();
+        invalid.put("cannot be combined", Predict.builder().id("p").type(Predict.class.getName())
+            .datasetUri(Property.ofValue("kestra:///dataset.jsonl"))
+            .programUri(Property.ofValue("kestra:///program.py"))
+            .signature(Property.ofValue("text -> category")).model(Property.ofValue("openai/student")).build());
+        invalid.put("already defines", Predict.builder().id("p").type(Predict.class.getName())
+            .datasetUri(Property.ofValue("kestra:///dataset.jsonl"))
+            .artifactUri(Property.ofValue("kestra:///artifact.json"))
+            .instructions(Property.ofValue("Be brief")).build());
+        invalid.put("Provide artifactUri, signature or programUri", base.build());
+        invalid.put("model is required", Predict.builder().id("p").type(Predict.class.getName())
+            .datasetUri(Property.ofValue("kestra:///dataset.jsonl"))
+            .signature(Property.ofValue("text -> category")).build());
+        invalid.put("programFactory must not be blank", Predict.builder().id("p").type(Predict.class.getName())
+            .datasetUri(Property.ofValue("kestra:///dataset.jsonl"))
+            .programFactory(Property.ofValue(" ")).build());
+        invalid.forEach((message, task) -> {
+            var context = TestsUtils.mockRunContext(runContextFactory, task, Map.of());
+            var error = assertThrows(IllegalArgumentException.class, () -> task.run(context), message);
+            assertTrue(error.getMessage().contains(message), error.getMessage());
+        });
+    }
+
+    @Test
+    void rejectsInvalidOptimizeConfigurationsBeforeTheRunner() {
+        List<Map.Entry<String, Optimize>> invalid = new ArrayList<>();
+        invalid.add(Map.entry("metricThreshold", optimize().metricThreshold(Property.ofValue(0.0)).signature(Property.ofValue("a -> b")).build()));
+        invalid.add(Map.entry("metricThreshold", optimize().metricThreshold(Property.ofValue(1.5)).signature(Property.ofValue("a -> b")).build()));
+        invalid.add(Map.entry("maxBootstrappedDemos", optimize().maxBootstrappedDemos(Property.ofValue(0)).signature(Property.ofValue("a -> b")).build()));
+        invalid.add(Map.entry("maxLabeledDemos", optimize().maxLabeledDemos(Property.ofValue(-1)).signature(Property.ofValue("a -> b")).build()));
+        invalid.add(Map.entry("Provide signature or programUri", optimize().build()));
+        invalid.add(Map.entry("metricFunction requires programUri", optimize().signature(Property.ofValue("a -> b"))
+            .metricFunction(Property.ofValue("score")).build()));
+        invalid.add(Map.entry("cannot be combined", optimize().signature(Property.ofValue("a -> b"))
+            .programUri(Property.ofValue("kestra:///program.py")).build()));
+        for (var entry : invalid) {
+            var task = entry.getValue();
+            var context = TestsUtils.mockRunContext(runContextFactory, task, Map.of());
+            var error = assertThrows(IllegalArgumentException.class, () -> task.run(context), entry.getKey());
+            assertTrue(error.getMessage().contains(entry.getKey()), error.getMessage());
+        }
+    }
+
+    private static Optimize.OptimizeBuilder<?, ?> optimize() {
+        return Optimize.builder().id("optimize").type(Optimize.class.getName())
+            .studentModel(Property.ofValue("openai/student")).teacherModel(Property.ofValue("openai/teacher"))
+            .trainsetUri(Property.ofValue("kestra:///train.jsonl"))
+            .validationUri(Property.ofValue("kestra:///validation.jsonl"));
+    }
+
+    @Test
+    void normalizesRunnerPathsAndKeepsDefaultsForUnsetRoles() throws Exception {
+        Predict task = Predict.builder().id("predict").type(Predict.class.getName())
+            .datasetUri(Property.ofValue("kestra:///dataset.jsonl"))
+            .filePaths(Property.ofValue(Map.of("dataset", "./inputs//batch.jsonl", "summary", "reports/../summary.json")))
+            .build();
+        var context = TestsUtils.mockRunContext(runContextFactory, task, Map.of());
+        Map<String, String> paths = task.resolveFilePaths(context, Map.of(
+            "dataset", "dataset.jsonl", "summary", "prediction-summary.json", "predictions", "predictions.jsonl"
+        ));
+        assertEquals("inputs/batch.jsonl", paths.get("dataset"));
+        assertEquals("summary.json", paths.get("summary"));
+        assertEquals("predictions.jsonl", paths.get("predictions"));
+    }
+
+    @Test
+    void acceptsCustomMetricDatasetsWithoutReferences() throws Exception {
+        Optimize task = optimize().build();
+        var context = TestsUtils.mockRunContext(runContextFactory, task, Map.of());
+        Path train = directory.resolve("train.jsonl");
+        Path validation = directory.resolve("validation.jsonl");
+        Files.writeString(train, "{\"schemaVersion\":1,\"id\":\"t\",\"inputs\":{\"text\":\"a\"}}\n");
+        Files.writeString(validation, "{\"schemaVersion\":1,\"id\":\"v\",\"inputs\":{\"text\":\"b\"}}\n");
+        Map<String, Object> config = new LinkedHashMap<>(Map.of(
+            "operation", "optimize", "programFactory", "build_program", "metricFunction", "score"
+        ));
+        DspyInputs.prepare(context, config, Map.of(
+            "program", context.storage().putFile(Files.writeString(directory.resolve("program.py"), "x = 1\n").toFile()).toString(),
+            "train", context.storage().putFile(train.toFile()).toString(),
+            "validation", context.storage().putFile(validation.toFile()).toString()
+        ), Map.of("program", "user_program.py", "train", "train.jsonl", "validation", "validation.jsonl"));
+        assertFalse(config.containsKey("referenceFields"));
+        assertEquals("python", io.kestra.core.serializers.JacksonMapper.ofJson().valueToTree(config.get("program")).get("kind").asText());
+    }
+
+    @Test
+    void rejectsBlankLinesAndInvalidUtf8WithAClearMessage() throws Exception {
+        String row = "{\"schemaVersion\":1,\"id\":\"one\",\"inputs\":{\"text\":\"a\"}}\n";
+        Path dataset = directory.resolve("broken.jsonl");
+        Files.writeString(dataset, row + "\n" + row.replace("one", "two"));
+        var blank = assertThrows(IllegalArgumentException.class, () -> DspyDataset.read(dataset, false));
+        assertTrue(blank.getMessage().contains("dataset.jsonl:2"), blank.getMessage());
+        Files.write(dataset, new byte[] {'{', (byte) 0xff, '}', '\n'});
+        var encoding = assertThrows(IllegalArgumentException.class, () -> DspyDataset.read(dataset, false));
+        assertTrue(encoding.getMessage().contains("UTF-8"), encoding.getMessage());
+    }
+
+    @Test
+    void manifestCombinesCandidateResultAndConfiguration() throws Exception {
+        Predict task = Predict.builder().id("manifest").type(Predict.class.getName()).build();
+        var context = TestsUtils.mockRunContext(runContextFactory, task, Map.of());
+        var mapper = io.kestra.core.serializers.JacksonMapper.ofJson();
+        Path candidate = directory.resolve("candidate.json");
+        Files.writeString(candidate, "{\"artifactVersion\":\"abc\",\"program\":{\"kind\":\"declarative\"},\"responseFormat\":\"JSON\"}");
+        Path result = directory.resolve("result.json");
+        Files.writeString(result, "{\"pythonVersion\":\"3.14\",\"dspyVersion\":\"3.4.1\",\"dependencyVersions\":{},\"modelCalls\":7,\"validationScore\":0.9}");
+        String candidateDigest = DspyDataset.digest(candidate);
+        var candidateUri = context.storage().putFile(candidate.toFile());
+        var resultUri = context.storage().putFile(result.toFile());
+        Map<String, Object> config = new LinkedHashMap<>();
+        config.put("studentModel", "openai/student");
+        config.put("train", Map.of("count", 2));
+        config.put("validation", new LinkedHashMap<>(Map.of("count", 1)));
+
+        var manifestUri = DspyManifest.write(context, config, candidateUri, resultUri);
+        try (var stream = context.storage().getFile(manifestUri)) {
+            var manifest = mapper.readTree(stream);
+            assertEquals(1, manifest.get("schemaVersion").asInt());
+            assertEquals("JSON", manifest.get("responseFormat").asText());
+            assertEquals(candidateDigest, manifest.get("artifactSha256").asText());
+            assertEquals("openai/student", manifest.get("studentModel").asText());
+            assertEquals("normalized_exact_match_v1", manifest.get("validation").get("metric").asText());
+            assertEquals(0.9, manifest.get("validation").get("score").asDouble());
+            assertEquals(7, manifest.get("modelCalls").asInt());
+        }
+
+        Files.writeString(result, "{\"pythonVersion\":\"3.14\"}");
+        var incomplete = context.storage().putFile(result.toFile());
+        var error = assertThrows(IllegalStateException.class, () -> DspyManifest.write(context, config, candidateUri, incomplete));
+        assertTrue(error.getMessage().contains("dspyVersion"));
     }
 
     @Test

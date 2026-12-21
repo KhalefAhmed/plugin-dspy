@@ -77,7 +77,7 @@ public class Predict extends AbstractDspy implements RunnableTask<Predict.Output
         if (runContext.render(model).as(String.class).isPresent()) {
             config.put(MODEL, required(runContext, model, MODEL));
         }
-        Map<String, String> paths = getfilePaths(runContext, Map.of(
+        Map<String, String> paths = resolveFilePaths(runContext, Map.of(
             "program", "user_program.py", "dataset", "dataset.jsonl", ARTIFACT, "artifact.json",
             PREDICTIONS, "predictions.jsonl", SUMMARY, "prediction-summary.json"
         ));
